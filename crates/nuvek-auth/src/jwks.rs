@@ -62,6 +62,10 @@ pub struct HttpJwksSource {
 impl HttpJwksSource {
     /// Builds a source for the given JWKS URL.
     pub fn new(url: impl Into<String>) -> Result<Self, AuthConfigError> {
+        // rustls 0.23.48 deprecates the ring provider because ring has no post-quantum key
+        // exchange. Ring is kept on purpose (no aws-lc-rs or cmake in the tree); this client only
+        // fetches public signing keys, so classical key exchange is acceptable here.
+        #[allow(deprecated)]
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let roots = rustls::RootCertStore {
             roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
