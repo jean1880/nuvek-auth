@@ -13,7 +13,7 @@ readme = "../../README.md"
 axum = { version = "0.8", default-features = false, features = ["json"] }
 tower = { version = "0.5", default-features = false }
 tokio = { version = "1", features = ["sync", "time"] }
-jsonwebtoken = { version = "9.3", default-features = false }
+jsonwebtoken = { version = "12.0", default-features = false }
 # TLS: rustls on ring (already pulled in by jsonwebtoken) with the Mozilla webpki roots baked in.
 # `rustls-no-provider` keeps aws-lc-rs (and its cmake build) out of the tree. reqwest 0.13 still
 # compiles rustls-platform-verifier through that feature, but it is unused: the client gets a
