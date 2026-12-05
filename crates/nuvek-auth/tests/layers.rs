@@ -327,7 +327,14 @@ async fn config_endpoint_is_public() {
     assert_eq!(resp.status(), StatusCode::OK);
     let body = body_json(resp).await;
     assert_eq!(body["mode"], "token");
-    for k in ["issuer", "domain", "client_id", "audience", "permission"] {
+    for k in [
+        "issuer",
+        "domain",
+        "client_id",
+        "audience",
+        "permission",
+        "permissions_claim",
+    ] {
         assert!(body[k].is_null(), "{k}");
     }
 
@@ -347,5 +354,6 @@ async fn config_endpoint_is_public() {
     assert_eq!(body["client_id"], CLIENT_ID);
     assert_eq!(body["audience"], AUDIENCE);
     assert_eq!(body["permission"], "deb:write");
+    assert_eq!(body["permissions_claim"], PERMISSIONS_CLAIM);
     assert!(!body.to_string().contains(STATIC_TOKEN));
 }

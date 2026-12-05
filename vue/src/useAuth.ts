@@ -7,8 +7,12 @@ export interface AuthPublicConfig {
   issuer: string | null
   domain: string | null
   client_id: string | null
+  /** API audience to request. */
   audience: string | null
+  /** `{P}REQUIRED_PERMISSION`, if set. */
   permission: string | null
+  /** `{P}OIDC_PERMISSIONS_CLAIM`, if set. */
+  permissions_claim?: string | null
 }
 
 /** What `createNuvekAuth` accepts: the server config, or an explicit off stub. */
@@ -23,7 +27,7 @@ export interface UseAuth {
   permissions: Readonly<Ref<string[]>>
   login(returnTo?: string): Promise<void>
   logout(): Promise<void>
-  getToken(): Promise<string | null>
+  getToken(audience?: string): Promise<string | null>
   hasPermission(permission: string): boolean
 }
 
@@ -81,7 +85,7 @@ export function useAuth(): UseAuth {
     permissions: computed(() => ctx.permissions.value),
     login: (returnTo) => ctx.login(returnTo),
     logout: () => ctx.logout(),
-    getToken: () => ctx.getToken(),
+    getToken: (audience) => ctx.getToken(audience),
     hasPermission: (p) => ctx.hasPermission(p),
   }
 }

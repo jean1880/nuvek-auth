@@ -30,6 +30,8 @@ pub struct PublicAuthConfig {
     pub audience: Option<String>,
     /// `{P}REQUIRED_PERMISSION`, if set.
     pub permission: Option<String>,
+    /// `{P}OIDC_PERMISSIONS_CLAIM`, if set.
+    pub permissions_claim: Option<String>,
 }
 
 impl PublicAuthConfig {
@@ -43,6 +45,7 @@ impl PublicAuthConfig {
             client_id: oidc.map(|o| o.client_id().to_string()),
             audience: oidc.map(|o| o.audience().to_string()),
             permission: oidc.and_then(|o| o.required_permission().map(str::to_string)),
+            permissions_claim: oidc.and_then(|o| o.permissions_claim().map(str::to_string)),
         }
     }
 }

@@ -100,6 +100,8 @@ pub struct OidcConfig {
     client_id: String,
     allowed_subs: Vec<String>,
     required_permission: Option<String>,
+    permissions_claim: Option<String>,
+    amr_claim: Option<String>,
     require_mfa: bool,
     require_passkey: bool,
 }
@@ -130,6 +132,16 @@ impl OidcConfig {
         self.required_permission.as_deref()
     }
 
+    /// Optional namespaced permissions claim key (e.g. `https://example.com/permissions`).
+    pub fn permissions_claim(&self) -> Option<&str> {
+        self.permissions_claim.as_deref()
+    }
+
+    /// Optional namespaced authentication-methods (`amr`) claim key.
+    pub fn amr_claim(&self) -> Option<&str> {
+        self.amr_claim.as_deref()
+    }
+
     /// Whether `{P}REQUIRE_MFA` is on. It applies only to
     /// [`crate::Authenticator::require_permission`] and only to Auth0 principals
     /// ([`crate::Via::Oidc`]); the static machine token is exempt.
@@ -138,7 +150,7 @@ impl OidcConfig {
     }
 
     /// Whether `{P}REQUIRE_PASSKEY` is on. Every OIDC token must then carry `passkey`
-    /// in the signed `https://nuvek.ca/amr` claim before a principal is established.
+    /// in the signed `{P}OIDC_AMR_CLAIM` claim before a principal is established.
     /// Static machine tokens are exempt; this does not satisfy or change MFA policy.
     pub fn require_passkey(&self) -> bool {
         self.require_passkey
@@ -290,6 +302,11 @@ impl AuthConfig {
                 })
                 .unwrap_or_default();
             let required_permission = get("REQUIRED_PERMISSION");
+            let permissions_claim = parse_claim_name(
+                &key("OIDC_PERMISSIONS_CLAIM"),
+                get("OIDC_PERMISSIONS_CLAIM"),
+            )?;
+            let amr_claim = parse_claim_name(&key("OIDC_AMR_CLAIM"), get("OIDC_AMR_CLAIM"))?;
             if allowed_subs.is_empty() && required_permission.is_none() {
                 return Err(AuthConfigError::MissingOneOf {
                     first: key("ALLOWED_SUBS"),
@@ -302,6 +319,8 @@ impl AuthConfig {
                 client_id,
                 allowed_subs,
                 required_permission,
+                permissions_claim,
+                amr_claim,
                 require_mfa,
                 require_passkey,
             })
@@ -396,6 +415,29 @@ impl AuthConfig {
     }
 }
 
+const RESERVED_CLAIMS: &[&str] = &[
+    "sub",
+    "iss",
+    "aud",
+    "exp",
+    "nbf",
+    "iat",
+    "scope",
+    "permissions",
+    "amr",
+];
+
+fn parse_claim_name(key: &str, value: Option<String>) -> Result<Option<String>, AuthConfigError> {
+    match value {
+        None => Ok(None),
+        Some(v) if RESERVED_CLAIMS.contains(&v.as_str()) => Err(AuthConfigError::Invalid {
+            key: key.to_string(),
+            reason: "must be a namespaced claim, not a standard JWT claim",
+        }),
+        Some(v) => Ok(Some(v)),
+    }
+}
+
 fn parse_bool(key: &str, value: Option<String>, default: bool) -> Result<bool, AuthConfigError> {
     match value {
         None => Ok(default),
@@ -485,6 +527,8 @@ mod tests {
             client_id: "c".into(),
             allowed_subs: vec![],
             required_permission: Some("p".into()),
+            permissions_claim: None,
+            amr_claim: None,
             require_mfa: false,
             require_passkey: false,
         };

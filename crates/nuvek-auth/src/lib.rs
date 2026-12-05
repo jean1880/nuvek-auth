@@ -80,7 +80,7 @@ pub struct Principal {
     pub sub: String,
     /// Granted permissions; [`ALL_PERMISSIONS`] means every permission.
     pub permissions: Vec<String>,
-    /// Whether the token shows MFA (`mfa` in `amr` or `https://nuvek.ca/amr`).
+    /// Whether the token shows MFA (`mfa` in `amr` or `{P}OIDC_AMR_CLAIM`).
     pub mfa: bool,
     /// How the principal was established.
     pub via: Via,
@@ -313,7 +313,7 @@ impl Authenticator {
     /// lacking. Every success emits an audit event on the `nuvek_auth::audit` target.
     ///
     /// `{P}REQUIRE_MFA` is enforced here and only here, and only for Auth0 principals
-    /// ([`Via::Oidc`]): such a principal also needs `mfa` in `amr` or `https://nuvek.ca/amr`.
+    /// ([`Via::Oidc`]): such a principal also needs `mfa` in `amr` or `{P}OIDC_AMR_CLAIM`.
     /// The static machine token is exempt (it has no interactive login), and read routes behind
     /// [`Authenticator::require_user`] never check MFA.
     pub fn require_permission(&self, permission: impl Into<String>) -> AuthLayer {

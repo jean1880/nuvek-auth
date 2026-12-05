@@ -23,6 +23,8 @@ pub const ISSUER: &str = "https://tenant.test.example/";
 pub const AUDIENCE: &str = "https://app.test.example/api";
 pub const CLIENT_ID: &str = "spa-client-id";
 pub const ORIGIN: &str = "https://app.test.example";
+pub const PERMISSIONS_CLAIM: &str = "https://example.com/permissions";
+pub const AMR_CLAIM: &str = "https://example.com/amr";
 // Deliberately zero-entropy placeholders, so secret scanners have nothing to flag.
 pub const STATIC_TOKEN: &str = "ssssssssssssssssssssssssssssssss";
 pub const NEXT_TOKEN: &str = "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn";
@@ -146,6 +148,8 @@ pub fn oidc_token_env() -> Vec<(&'static str, &'static str)> {
         ("OIDC_AUDIENCE", AUDIENCE),
         ("OIDC_CLIENT_ID", CLIENT_ID),
         ("REQUIRED_PERMISSION", "deb:write"),
+        ("OIDC_PERMISSIONS_CLAIM", PERMISSIONS_CLAIM),
+        ("OIDC_AMR_CLAIM", AMR_CLAIM),
         ("API_TOKEN", STATIC_TOKEN),
         ("PUBLIC_ORIGIN", ORIGIN),
     ]

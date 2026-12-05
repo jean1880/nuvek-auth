@@ -294,6 +294,22 @@ fn short_static_token_is_rejected_without_echoing_it() {
     assert!(!err.to_string().contains(short));
 }
 
+#[test]
+fn reserved_claim_names_are_rejected_for_namespaced_claims() {
+    for reserved in ["permissions", "amr", "sub", "scope"] {
+        let err = err_of(&with(oidc_token_env(), "OIDC_PERMISSIONS_CLAIM", reserved));
+        assert!(
+            matches!(err, AuthConfigError::Invalid { ref key, .. } if key == "T_OIDC_PERMISSIONS_CLAIM"),
+            "{reserved}: {err:?}"
+        );
+        let err = err_of(&with(oidc_token_env(), "OIDC_AMR_CLAIM", reserved));
+        assert!(
+            matches!(err, AuthConfigError::Invalid { ref key, .. } if key == "T_OIDC_AMR_CLAIM"),
+            "{reserved}: {err:?}"
+        );
+    }
+}
+
 fn token_mode_env() -> Vec<(&'static str, &'static str)> {
     vec![
         ("AUTH_MODE", "token"),

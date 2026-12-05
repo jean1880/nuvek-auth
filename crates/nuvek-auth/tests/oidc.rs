@@ -86,7 +86,7 @@ async fn namespaced_permissions_work_alone_and_override_native_permissions() {
         let token = mint(
             &claims(json!({
                 "permissions": native,
-                "https://nuvek.ca/permissions": ["read:history", "deb:write", "deb:write", "*", ""],
+                "https://example.com/permissions": ["read:history", "deb:write", "deb:write", "*", ""],
                 "scope": "admin:everything"
             })),
             "k1",
@@ -108,7 +108,7 @@ async fn malformed_namespaced_permissions_are_rejected() {
         json!({}),
     ] {
         let token = mint(
-            &claims(json!({"https://nuvek.ca/permissions": permissions})),
+            &claims(json!({"https://example.com/permissions": permissions})),
             "k1",
         );
         assert!(matches!(
@@ -124,7 +124,7 @@ async fn empty_namespaced_permissions_never_fall_back_to_native_rbac() {
     let token = mint(
         &claims(json!({
             "permissions": ["deb:write"],
-            "https://nuvek.ca/permissions": []
+            "https://example.com/permissions": []
         })),
         "k1",
     );
@@ -158,8 +158,8 @@ async fn tampering_with_namespaced_authorisation_claims_invalidates_the_signatur
     let signature = parts.next().unwrap();
     let forged = claims(json!({
         "permissions": [],
-        "https://nuvek.ca/permissions": ["deb:write"],
-        "https://nuvek.ca/amr": ["passkey"]
+        "https://example.com/permissions": ["deb:write"],
+        "https://example.com/amr": ["passkey"]
     }));
     let payload = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&forged).unwrap());
     let token = format!("{header}.{payload}.{signature}");
@@ -177,8 +177,8 @@ async fn required_passkey_accepts_only_an_explicit_namespaced_method() {
         let token = mint(
             &claims(json!({
                 "permissions": null,
-                "https://nuvek.ca/permissions": ["deb:write"],
-                "https://nuvek.ca/amr": method
+                "https://example.com/permissions": ["deb:write"],
+                "https://example.com/amr": method
             })),
             "k1",
         );
@@ -186,7 +186,10 @@ async fn required_passkey_accepts_only_an_explicit_namespaced_method() {
         assert!(principal.has_permission("deb:write"));
         assert!(!principal.mfa, "passkey must never manufacture MFA");
     }
-    let native_only = mint(&claims(json!({"https://nuvek.ca/amr": ["passkey"]})), "k1");
+    let native_only = mint(
+        &claims(json!({"https://example.com/amr": ["passkey"]})),
+        "k1",
+    );
     assert!(auth
         .authenticate(&bearer_headers(&native_only))
         .await
@@ -214,8 +217,8 @@ async fn passkey_requirement_also_protects_read_routes_and_rejects_missing_or_wr
         let token = mint(
             &claims(json!({
                 "amr": ["passkey", "mfa"],
-                "https://nuvek.ca/amr": method,
-                "https://nuvek.ca/permissions": ["deb:write"]
+                "https://example.com/amr": method,
+                "https://example.com/permissions": ["deb:write"]
             })),
             "k1",
         );
@@ -246,8 +249,8 @@ async fn passkey_does_not_turn_scope_or_wildcard_into_a_permission() {
         let token = mint(
             &claims(json!({
                 "permissions": [],
-                "https://nuvek.ca/permissions": permissions,
-                "https://nuvek.ca/amr": ["passkey"],
+                "https://example.com/permissions": permissions,
+                "https://example.com/amr": ["passkey"],
                 "scope": "openid deb:write"
             })),
             "k1",
@@ -271,7 +274,7 @@ async fn passkey_requirement_preserves_the_independent_mfa_permission_gate() {
         (json!(["passkey"]), StatusCode::FORBIDDEN),
         (json!(["passkey", "mfa"]), StatusCode::OK),
     ] {
-        let token = mint(&claims(json!({"https://nuvek.ca/amr": methods})), "k1");
+        let token = mint(&claims(json!({"https://example.com/amr": methods})), "k1");
         let response = write_app(&auth)
             .oneshot(request("POST", "/api/force", Some(&token)))
             .await
@@ -398,7 +401,7 @@ async fn cold_start_failure_retries_after_5s() {
 #[tokio::test]
 async fn namespaced_amr_counts_as_mfa() {
     let (auth, _) = oidc_auth();
-    let token = mint(&claims(json!({"https://nuvek.ca/amr": "mfa"})), "k1");
+    let token = mint(&claims(json!({"https://example.com/amr": "mfa"})), "k1");
     let p = auth
         .authenticate(&bearer_headers(&token))
         .await
@@ -755,4 +758,42 @@ async fn stale_key_is_served_while_another_task_refreshes() {
 
     source.release.notify_one();
     assert!(refresher.await.expect("join").is_ok());
+}
+
+#[tokio::test]
+async fn unset_claim_env_vars_fail_closed() {
+    let source = TestSource::ok(&["k1"]);
+    let env_no_perm = without(oidc_token_env(), "OIDC_PERMISSIONS_CLAIM");
+    let auth_no_perm = authenticator(&env_no_perm, source.clone());
+    // Native `permissions` removed, only namespaced claim present -> must be ignored (403).
+    let token = mint(
+        &claims(json!({
+            "permissions": [],
+            PERMISSIONS_CLAIM: ["deb:write"],
+        })),
+        "k1",
+    );
+    assert!(matches!(
+        auth_no_perm.authenticate(&bearer_headers(&token)).await,
+        Err(AuthError::Forbidden(_))
+    ));
+
+    let env_no_amr = without(
+        with(oidc_token_env(), "REQUIRE_PASSKEY", "true"),
+        "OIDC_AMR_CLAIM",
+    );
+    let auth_no_amr = authenticator(&env_no_amr, source);
+    let token_with_passkey = mint(
+        &claims(json!({
+            "amr": ["mfa"],
+            AMR_CLAIM: ["passkey", "mfa"],
+        })),
+        "k1",
+    );
+    assert!(matches!(
+        auth_no_amr
+            .authenticate(&bearer_headers(&token_with_passkey))
+            .await,
+        Err(AuthError::Forbidden(_))
+    ));
 }

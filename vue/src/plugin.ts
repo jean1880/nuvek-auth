@@ -34,12 +34,13 @@ function decodePayload(token: string): Record<string, unknown> {
  * The namespaced permission claim is authoritative when present, matching the server. Native
  * permissions are a fallback only when it is absent. `scope` is ignored. Display only.
  */
-export function permissionsFromToken(token: string): string[] {
+export function permissionsFromToken(token: string, permissionsClaim?: string | null): string[] {
   const p = decodePayload(token)
   const out = new Set<string>()
-  const claim = Object.prototype.hasOwnProperty.call(p, 'https://nuvek.ca/permissions')
-    ? p['https://nuvek.ca/permissions']
-    : p.permissions
+  const claim =
+    permissionsClaim && Object.prototype.hasOwnProperty.call(p, permissionsClaim)
+      ? p[permissionsClaim]
+      : p.permissions
   // The server rejects malformed permission arrays; keep the display empty as well.
   if (!Array.isArray(claim) || claim.some((value) => typeof value !== 'string')) return []
   for (const value of claim) if (value !== '*' && value !== '') out.add(value)
@@ -118,6 +119,7 @@ function auth0Context(cfg: AuthPublicConfig): AuthContext {
     clientId: cfg.client_id,
     cacheLocation: 'memory',
     useRefreshTokens: true,
+    useMrrt: true,
     // A reload empties the memory cache and its refresh token; fall back to silent iframe auth
     // against the Auth0 session. Third-party cookie blocking defeats this unless the issuer is a
     // custom domain on the app's own site (e.g. auth.example.com for app.example.com).
@@ -156,12 +158,22 @@ function auth0Context(cfg: AuthPublicConfig): AuthContext {
     if (cur.length !== next.length || cur.some((v, i) => v !== next[i])) permissions.value = next
   }
 
-  async function tokenFor(live: Live): Promise<string | null> {
+  async function tokenFor(live: Live, audience?: string): Promise<string | null> {
+    const isSecondary = Boolean(audience) && audience !== cfg.audience
+    if (isSecondary) {
+      try {
+        const token = await client.getTokenSilently({ authorizationParams: { audience } })
+        if (!live()) return null
+        return token || null
+      } catch {
+        return null
+      }
+    }
     try {
       const token = await client.getTokenSilently()
       if (!live()) return null
       if (!token) throw new Error('no access token returned')
-      setPermissions(permissionsFromToken(token))
+      setPermissions(permissionsFromToken(token, cfg.permissions_claim))
       isAuthenticated.value = true
       return token
     } catch (e) {
@@ -178,7 +190,7 @@ function auth0Context(cfg: AuthPublicConfig): AuthContext {
     }
   }
 
-  const getToken = () => tokenFor(always)
+  const getToken = (audience?: string) => tokenFor(always, audience)
 
   /** Clears the SDK's local session (memory cache + is-authenticated hint), bounded. */
   const clearLocalSession = () =>

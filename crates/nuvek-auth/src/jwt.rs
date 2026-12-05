@@ -2,12 +2,12 @@
 //!
 //! RS256 only (any other header `alg` is rejected), exact `iss`, `aud` containing the audience,
 //! required `exp` with 60 s leeway, `nbf` honoured, `sub` required. Permissions come only from
-//! the native `permissions` and signed `https://nuvek.ca/permissions` claims; `scope` is never
-//! read, because without tenant RBAC Auth0 grants any requested scope.
+//! the native `permissions` and configured namespaced permissions claims; `scope` is never read,
+//! because without tenant RBAC Auth0 grants any requested scope.
 
 use jsonwebtoken::{decode, decode_header, errors::ErrorKind, Algorithm, Validation};
-use serde::{Deserialize, Deserializer};
-use serde_json::Value;
+use serde::Deserialize;
+use serde_json::{Map, Value};
 
 use crate::config::OidcConfig;
 use crate::error::AuthError;
@@ -17,27 +17,15 @@ use crate::{Principal, Via, ALL_PERMISSIONS};
 /// Leeway applied to `exp` and `nbf`, in seconds.
 pub const LEEWAY_SECS: u64 = 60;
 
-/// Namespaced claim Auth0 Actions can use to carry `amr`.
-pub const NAMESPACED_AMR_CLAIM: &str = "https://nuvek.ca/amr";
-
-/// Namespaced permissions claim set by a trusted Auth0 Action from administrator-owned metadata.
-pub const NAMESPACED_PERMISSIONS_CLAIM: &str = "https://nuvek.ca/permissions";
-
 #[derive(Deserialize)]
 struct Claims {
     sub: String,
     #[serde(default)]
     permissions: Option<Vec<String>>,
-    #[serde(
-        default,
-        rename = "https://nuvek.ca/permissions",
-        deserialize_with = "present_permissions"
-    )]
-    namespaced_permissions: Option<Vec<String>>,
     #[serde(default)]
     amr: Option<Value>,
-    #[serde(default, rename = "https://nuvek.ca/amr")]
-    namespaced_amr: Option<Value>,
+    #[serde(flatten)]
+    extra: Map<String, Value>,
 }
 
 /// Holds the validation rules built once from the OIDC config.
@@ -108,8 +96,21 @@ impl JwtValidator {
         // off, Auth0 grants any scope the client asks for, so it would be self-grantable.
         // An Action may deliberately issue an empty list. Its namespace is authoritative when
         // present; never let native RBAC restore permissions the Action withheld.
-        let mut permissions = claims
-            .namespaced_permissions
+        let namespaced_permissions = oidc
+            .permissions_claim()
+            .and_then(|key| claims.extra.get(key))
+            .map(|val| {
+                val.as_array()
+                    .and_then(|items| {
+                        items
+                            .iter()
+                            .map(|item| item.as_str().map(str::to_string))
+                            .collect::<Option<Vec<String>>>()
+                    })
+                    .ok_or(AuthError::Unauthorized("invalid access token"))
+            })
+            .transpose()?;
+        let mut permissions = namespaced_permissions
             .or(claims.permissions)
             .unwrap_or_default();
         // The wildcard is reserved for the static token and off mode; never grant it from a JWT.
@@ -117,12 +118,12 @@ impl JwtValidator {
         permissions.sort();
         permissions.dedup();
 
-        let mfa = has_method(claims.amr.as_ref(), "mfa")
-            || has_method(claims.namespaced_amr.as_ref(), "mfa");
+        let namespaced_amr = oidc.amr_claim().and_then(|key| claims.extra.get(key));
+        let mfa = has_method(claims.amr.as_ref(), "mfa") || has_method(namespaced_amr, "mfa");
 
         // The namespaced assertion comes from the tenant's trusted Action. Standard `amr`,
         // enrolled factors and permissions alone never establish completed passkey login.
-        if oidc.require_passkey() && !has_passkey(claims.namespaced_amr.as_ref()) {
+        if oidc.require_passkey() && !has_passkey(namespaced_amr) {
             return Err(AuthError::Forbidden("passkey authentication required"));
         }
 
@@ -143,15 +144,6 @@ impl JwtValidator {
             via: Via::Oidc,
         })
     }
-}
-
-/// Missing namespaces use the field default; any present value must be an array of strings.
-/// In particular, explicit null is invalid rather than permission to fall back to native RBAC.
-fn present_permissions<'de, D>(deserializer: D) -> Result<Option<Vec<String>>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    Vec::<String>::deserialize(deserializer).map(Some)
 }
 
 /// True when an authentication-method claim (a string or an array) contains the exact method.

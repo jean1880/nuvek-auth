@@ -48,12 +48,14 @@ app that writes its own CSP must include it, or sign-in hangs after the Auth0 re
 | `{P}OIDC_CLIENT_ID` | oidc modes | Public SPA client ID, served to the browser |
 | `{P}ALLOWED_SUBS` | oidc modes, this or the next | Comma-separated Auth0 user IDs allowed in |
 | `{P}REQUIRED_PERMISSION` | oidc modes, this or the previous | Permission every user token must carry |
-| `{P}REQUIRE_MFA` | no (false) | Require `mfa` in `amr` or `https://nuvek.ca/amr` for permissioned routes |
-| `{P}REQUIRE_PASSKEY` | no (false) | Require exact `passkey` in signed `https://nuvek.ca/amr` for every OIDC authentication, including protected reads |
+| `{P}OIDC_PERMISSIONS_CLAIM` | no | Optional namespaced permissions claim key (e.g. `https://example.com/permissions`); when unset, only native `permissions` is read |
+| `{P}OIDC_AMR_CLAIM` | no | Optional namespaced authentication-methods claim key (e.g. `https://example.com/amr`); required when `{P}REQUIRE_PASSKEY=true` |
+| `{P}REQUIRE_MFA` | no (false) | Require `mfa` in `amr` or `{P}OIDC_AMR_CLAIM` for permissioned routes |
+| `{P}REQUIRE_PASSKEY` | no (false) | Require exact `passkey` in signed `{P}OIDC_AMR_CLAIM` for every OIDC authentication, including protected reads |
 | `{P}API_TOKEN` | token modes | Static machine token (`sub = machine:static`). Empty counts as unset |
 | `{P}API_TOKEN_NEXT` | no | Second accepted token, for rotation |
 | `{P}AUTH_READS` | no (true) | Gate read routes behind login |
-| `{P}PUBLIC_ORIGIN` | unless `off` | Exact origin for the WebSocket `Origin` check, e.g. `https://app.nuvek.ca` |
+| `{P}PUBLIC_ORIGIN` | unless `off` | Exact origin for the WebSocket `Origin` check, e.g. `https://app.example.com` |
 
 `{P}API_TOKEN` and `{P}API_TOKEN_NEXT` must be at least 32 characters.
 
@@ -62,23 +64,26 @@ with 401, 403, 503 and 429 respectively. The static token never depends on Auth0
 break-glass path when the tenant is unreachable.
 
 ### Auth0 tenant requirements
-- Permissions come from signed `https://nuvek.ca/permissions` when present. This claim is authoritative,
-  including an empty array; native RBAC cannot restore permissions withheld by the Action. When the
-  namespace is absent, the native `permissions` claim remains supported with API RBAC and **Add
-  Permissions in the Access Token**. Either claim must be an array of strings; malformed namespaces,
-  including explicit null, fail closed. Empty permissions and `*` are discarded, and the selected
-  list is deduplicated. `scope` never grants permissions: without RBAC, requested scopes can be
+- When `{P}OIDC_PERMISSIONS_CLAIM` is set (e.g. `https://example.com/permissions`), that signed
+  claim is authoritative when present, including an empty array; native RBAC cannot restore
+  permissions withheld by the Action. When the configured namespace is absent (or `{P}OIDC_PERMISSIONS_CLAIM`
+  is unset), the native `permissions` claim remains supported with API RBAC and **Add Permissions in
+  the Access Token**. Either claim must be an array of strings; malformed namespaces, including
+  explicit null, fail closed. Empty permissions and `*` are discarded, and the selected list is
+  deduplicated. `scope` never grants permissions: without RBAC, requested scopes can be
   self-grantable.
 - For a Free-plan deployment, an administrator controls `app_metadata` permissions and a trusted
-  post-login Action issues `https://nuvek.ca/permissions` only after actual passkey authentication.
+  post-login Action issues the configured `{P}OIDC_PERMISSIONS_CLAIM` only after actual passkey
+  authentication.
   Use the completed authentication methods for that transaction; an enrolled passkey or a successful
   password login is not proof. Denied or unproven transactions must not receive permission grants.
   Never derive grants from `user_metadata`, requested scopes or client-supplied claims.
-- Set `{P}REQUIRE_PASSKEY=true` when every protected OIDC request must prove passkey authentication.
-  The Action must include literal `passkey` in the signed `https://nuvek.ca/amr` string or string
-  array. Missing, malformed or other methods are rejected before a principal is established;
-  standard `amr` alone does not satisfy this option. Refresh-token exchanges must preserve verified
-  passkey provenance or issue no grants; a missing method must fail closed.
+- Set `{P}REQUIRE_PASSKEY=true` (alongside `{P}OIDC_AMR_CLAIM`) when every protected OIDC request
+  must prove passkey authentication. The Action must include literal `passkey` in the signed
+  `{P}OIDC_AMR_CLAIM` string or string array. Missing, malformed or other methods (or an unset
+  `{P}OIDC_AMR_CLAIM`) are rejected before a principal is established; standard `amr` alone does not
+  satisfy this option. Refresh-token exchanges must preserve verified passkey provenance or issue
+  no grants; a missing method must fail closed.
 - Passkey policy and MFA policy are independent. A passkey is never converted into `mfa`.
   `{P}REQUIRE_MFA` still checks permissioned OIDC routes only. Static machine tokens remain exempt
   from both interactive requirements and work when Auth0 is unavailable.
@@ -104,8 +109,10 @@ app.use(createNuvekAuth(await loadAuthConfig()))
 ```
 
 `useAuth()` exposes `isLoading`, `isAuthenticated`, `user`, `error`, `permissions`, `login(returnTo?)`,
-`logout()`, `getToken()` and `hasPermission(p)`. `authFetch` attaches the bearer to same-origin requests
-only. `authWebSocketUrl` / `authEventSourceUrl` add a fresh ticket. `<RequireAuth>` is headless, with
+`logout()`, `getToken(audience?)` and `hasPermission(p)`. The Auth0 client enables `useMrrt: true`;
+passing a secondary `audience` to `getToken(audience)` fetches a token for that API without
+overwriting `permissions` or clearing the primary session on failure. `authFetch` attaches the
+bearer to same-origin requests only. `authWebSocketUrl` / `authEventSourceUrl` add a fresh ticket. `<RequireAuth>` is headless, with
 `default`, `loading` and `unauthenticated` (`{ login, error }`) slots. Render `error` in the
 `unauthenticated` slot, or a failed or timed-out sign-in looks like nothing happened. Permissions in the SPA are for display
 only; the server enforces them. The Vue decoder follows the same namespaced-claim precedence,
@@ -121,8 +128,8 @@ Session behaviour:
 - Tokens live in memory, so a page reload drops them. On load the client calls `checkSession()`, which
   (when the hint cookie below is present) restores the session through silent iframe auth against the
   Auth0 session (`useRefreshTokensFallback`). Browsers that block third-party cookies defeat this unless
-  the issuer is an Auth0 custom domain on the app's own site (for example `auth.nuvek.ca` for
-  `*.nuvek.ca`).
+  the issuer is an Auth0 custom domain on the app's own site (for example `auth.example.com` for
+  `*.example.com`).
 - When silent restore fails, `<RequireAuth>` redirects to Auth0 at once (`autoLogin`, default on;
   `:auto-login="false"` shows the `unauthenticated` slot instead). That top-level redirect carries
   Auth0's first-party session cookie, so a live session comes straight back with no prompt. After a

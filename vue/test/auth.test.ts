@@ -48,6 +48,7 @@ const OIDC = {
   client_id: 'client123',
   audience: 'https://api.example.com',
   permission: 'deb:write',
+  permissions_claim: 'https://example.com/permissions',
 }
 
 function b64url(obj: unknown): string {
@@ -105,6 +106,7 @@ describe('oidc client', () => {
       clientId: 'client123',
       cacheLocation: 'memory',
       useRefreshTokens: true,
+      useMrrt: true,
       useRefreshTokensFallback: true,
       useCookiesForTransactions: true,
       authorizeTimeoutInSeconds: 10,
@@ -123,8 +125,8 @@ describe('oidc client', () => {
 
   it('shows namespaced permissions from the Free-plan Action without native RBAC', async () => {
     mockClient.getTokenSilently.mockResolvedValueOnce(jwt({
-      'https://nuvek.ca/permissions': ['deb:write'],
-      'https://nuvek.ca/amr': ['passkey'],
+      'https://example.com/permissions': ['deb:write'],
+      'https://example.com/amr': ['passkey'],
       scope: 'openid admin:everything',
     }))
     const auth = await install(OIDC)
@@ -136,7 +138,7 @@ describe('oidc client', () => {
   it('uses the namespace over native RBAC and discards duplicate, wildcard and empty permissions', async () => {
     mockClient.getTokenSilently.mockResolvedValueOnce(jwt({
       permissions: ['read:status', 'deb:write', '*', ''],
-      'https://nuvek.ca/permissions': ['deb:write', 'read:history', 'deb:write', '*', ''],
+      'https://example.com/permissions': ['deb:write', 'read:history', 'deb:write', '*', ''],
     }))
     const auth = await install(OIDC)
     expect(auth.permissions.value).toEqual(['deb:write', 'read:history'])
@@ -148,7 +150,7 @@ describe('oidc client', () => {
   it.each([null, 'deb:write', ['deb:write', true], {}])('hides permissions for malformed namespaced claim %j', async (claim) => {
     mockClient.getTokenSilently.mockResolvedValueOnce(jwt({
       permissions: ['deb:write'],
-      'https://nuvek.ca/permissions': claim,
+      'https://example.com/permissions': claim,
     }))
     const auth = await install(OIDC)
     expect(auth.permissions.value).toEqual([])
@@ -157,7 +159,7 @@ describe('oidc client', () => {
   it('does not restore native write permission when the namespace is empty', async () => {
     mockClient.getTokenSilently.mockResolvedValueOnce(jwt({
       permissions: ['deb:write'],
-      'https://nuvek.ca/permissions': [],
+      'https://example.com/permissions': [],
     }))
     const auth = await install(OIDC)
     expect(auth.permissions.value).toEqual([])
@@ -167,7 +169,7 @@ describe('oidc client', () => {
   it('does not promote scope-only or wildcard-only tokens to write permissions', async () => {
     mockClient.getTokenSilently.mockResolvedValueOnce(jwt({
       permissions: null,
-      'https://nuvek.ca/permissions': ['*', ''],
+      'https://example.com/permissions': ['*', ''],
       scope: 'deb:write',
     }))
     const auth = await install(OIDC)
@@ -180,6 +182,47 @@ describe('oidc client', () => {
     await install(OIDC)
     expect(mockClient.handleRedirectCallback).toHaveBeenCalled()
     expect(location.pathname + location.search).toBe('/dashboard')
+  })
+
+  it('fetches secondary audience tokens without overwriting permissions or logging out on failure', async () => {
+    mockClient.getTokenSilently.mockResolvedValueOnce(jwt({
+      'https://example.com/permissions': ['deb:write'],
+    }))
+    const auth = await install(OIDC)
+    expect(auth.permissions.value).toEqual(['deb:write'])
+
+    mockClient.getTokenSilently.mockResolvedValueOnce(jwt({
+      'https://example.com/permissions': ['other:read'],
+    }))
+    const secondary = await auth.getToken('https://other.example.com/api')
+    expect(secondary).toBeTruthy()
+    expect(mockClient.getTokenSilently).toHaveBeenLastCalledWith({
+      authorizationParams: { audience: 'https://other.example.com/api' },
+    })
+    expect(auth.permissions.value).toEqual(['deb:write'])
+
+    mockClient.getTokenSilently.mockRejectedValueOnce({ error: 'login_required' })
+    const denied = await auth.getToken('https://other.example.com/api')
+    expect(denied).toBeNull()
+    expect(auth.isAuthenticated.value).toBe(true)
+    expect(auth.error.value).toBeNull()
+
+    // Calling getToken(OIDC.audience) takes the primary path.
+    mockClient.getTokenSilently.mockResolvedValueOnce(jwt({
+      'https://example.com/permissions': ['deb:write', 'extra:read'],
+    }))
+    const primary = await auth.getToken(OIDC.audience)
+    expect(primary).toBeTruthy()
+    expect(auth.permissions.value).toEqual(['deb:write', 'extra:read'])
+  })
+
+  it('ignores namespaced permissions when permissions_claim is omitted or null', async () => {
+    mockClient.getTokenSilently.mockResolvedValueOnce(jwt({
+      permissions: ['deb:write'],
+      'https://example.com/permissions': ['admin:all'],
+    }))
+    const auth = await install({ ...OIDC, permissions_claim: null })
+    expect(auth.permissions.value).toEqual(['deb:write'])
   })
 
   it('restores the session on a reload before reading the empty memory cache', async () => {
