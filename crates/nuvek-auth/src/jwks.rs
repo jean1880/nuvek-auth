@@ -16,6 +16,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use jsonwebtoken::DecodingKey;
 use serde::Deserialize;
 use tokio::sync::{Mutex, RwLock};
@@ -140,8 +141,23 @@ struct JwkDoc {
 
 type KeyMap = HashMap<String, Arc<DecodingKey>>;
 
-/// Parses a JWKS document into RS256 decoding keys by `kid`. Non-RSA, non-signing, non-RS256 and
-/// kid-less keys are skipped.
+/// Smallest accepted RSA modulus, in significant bits.
+const MIN_RSA_BITS: usize = 2048;
+
+/// Largest accepted RSA modulus, in significant bits.
+const MAX_RSA_BITS: usize = 8192;
+
+/// Significant bits of a base64url (unpadded) big-endian RSA modulus, ignoring leading zero
+/// bytes. `None` when it is not valid base64url or is zero.
+fn modulus_bits(n: &str) -> Option<usize> {
+    let bytes = URL_SAFE_NO_PAD.decode(n).ok()?;
+    let start = bytes.iter().position(|b| *b != 0)?;
+    let significant = &bytes[start..];
+    Some(significant.len() * 8 - significant[0].leading_zeros() as usize)
+}
+
+/// Parses a JWKS document into RS256 decoding keys by `kid`. Non-RSA, non-signing, non-RS256,
+/// kid-less and out-of-range keys (modulus under 2048 or over 8192 bits) are skipped.
 pub(crate) fn parse_jwks(body: &[u8]) -> Result<KeyMap, JwksError> {
     let doc: JwkSetDoc =
         serde_json::from_slice(body).map_err(|e| JwksError::Parse(e.to_string()))?;
@@ -159,6 +175,10 @@ pub(crate) fn parse_jwks(body: &[u8]) -> Result<KeyMap, JwksError> {
         let (Some(kid), Some(n), Some(e)) = (jwk.kid, jwk.n, jwk.e) else {
             continue;
         };
+        // The crypto backend does not bound the modulus size, so enforce it here.
+        if !modulus_bits(&n).is_some_and(|bits| (MIN_RSA_BITS..=MAX_RSA_BITS).contains(&bits)) {
+            continue;
+        }
         if let Ok(key) = DecodingKey::from_rsa_components(&n, &e) {
             keys.insert(kid, Arc::new(key));
         }

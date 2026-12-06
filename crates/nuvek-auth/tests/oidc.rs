@@ -797,3 +797,82 @@ async fn unset_claim_env_vars_fail_closed() {
         Err(AuthError::Forbidden(_))
     ));
 }
+
+/// A freshly generated RSA key of `bits` modulus bits, as an encoding key plus its JWK `n`/`e`.
+fn rsa_key(bits: usize) -> (EncodingKey, String, String) {
+    use getrandom::SysRng;
+    use rsa::pkcs1::EncodeRsaPrivateKey;
+    use rsa::rand_core::UnwrapErr;
+    use rsa::traits::PublicKeyParts;
+
+    let private = rsa::PrivateKey::new(&mut UnwrapErr(SysRng), bits).expect("generate RSA key");
+    let der = private.to_pkcs1_der().expect("encode RSA key");
+    (
+        EncodingKey::from_rsa_der(der.as_bytes()),
+        URL_SAFE_NO_PAD.encode(private.n_bytes()),
+        URL_SAFE_NO_PAD.encode(private.e_bytes()),
+    )
+}
+
+fn mint_with(encoding: &EncodingKey, kid: &str) -> String {
+    let mut header = Header::new(Algorithm::RS256);
+    header.kid = Some(kid.to_string());
+    jsonwebtoken::encode(&header, &claims(json!({})), encoding).expect("sign")
+}
+
+#[tokio::test]
+async fn rsa_key_under_2048_bits_is_never_trusted() {
+    let (small, n, e) = rsa_key(1024);
+    let good = keys();
+    // The JWKS publishes a 1024-bit key under "small" next to the normal key under "k1".
+    let doc = json!({"keys": [
+        {"kty": "RSA", "kid": "small", "alg": "RS256", "use": "sig", "n": n, "e": e},
+        {"kty": "RSA", "kid": "k1", "alg": "RS256", "use": "sig", "n": good.n, "e": good.e},
+    ]});
+    let source = TestSource::ok(&["k1"]);
+    source.set(Ok(serde_json::to_vec(&doc).expect("serialise JWKS")));
+    let auth = authenticator(&oidc_token_env(), source);
+
+    let forged = mint_with(&small, "small");
+    assert_eq!(
+        auth.authenticate(&bearer_headers(&forged)).await,
+        Err(AuthError::Unauthorized("unknown signing key"))
+    );
+    assert!(
+        auth.authenticate(&bearer_headers(&mint(&claims(json!({})), "k1")))
+            .await
+            .is_ok(),
+        "the well-sized key in the same set still works"
+    );
+}
+
+#[tokio::test]
+async fn jwks_holding_only_a_1024_bit_key_is_unusable() {
+    let (small, n, e) = rsa_key(1024);
+    let doc = json!({"keys": [
+        {"kty": "RSA", "kid": "small", "alg": "RS256", "use": "sig", "n": n, "e": e},
+    ]});
+    let source = TestSource::ok(&["k1"]);
+    source.set(Ok(serde_json::to_vec(&doc).expect("serialise JWKS")));
+    let auth = authenticator(&oidc_token_env(), source);
+
+    let forged = mint_with(&small, "small");
+    assert!(matches!(
+        auth.authenticate(&bearer_headers(&forged)).await,
+        Err(AuthError::Unavailable(_))
+    ));
+}
+
+#[tokio::test]
+async fn rsa_key_of_exactly_2048_bits_is_accepted() {
+    let (key, n, e) = rsa_key(2048);
+    let doc = json!({"keys": [
+        {"kty": "RSA", "kid": "k2048", "alg": "RS256", "use": "sig", "n": n, "e": e},
+    ]});
+    let source = TestSource::ok(&["k1"]);
+    source.set(Ok(serde_json::to_vec(&doc).expect("serialise JWKS")));
+    let auth = authenticator(&oidc_token_env(), source);
+
+    let token = mint_with(&key, "k2048");
+    assert!(auth.authenticate(&bearer_headers(&token)).await.is_ok());
+}
