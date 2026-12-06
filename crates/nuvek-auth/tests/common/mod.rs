@@ -17,6 +17,7 @@ use nuvek_auth::jwks::BoxFuture;
 use nuvek_auth::{AuthConfig, Authenticator, JwksError, JwksSource};
 use rsa::pkcs1::EncodeRsaPrivateKey;
 use rsa::traits::PublicKeyParts;
+use rsa::Generate;
 use serde_json::{json, Value};
 
 pub const ISSUER: &str = "https://tenant.test.example/";
@@ -35,17 +36,17 @@ pub struct Keys {
     pub e: String,
 }
 
-/// One 2048-bit keypair per test binary (generation is slow in debug builds).
+/// One keypair per test binary (generation is slow in debug builds). `Generate::generate` draws
+/// from the OS RNG and uses the crate's default modulus size.
 pub fn keys() -> &'static Keys {
     static KEYS: OnceLock<Keys> = OnceLock::new();
     KEYS.get_or_init(|| {
-        let mut rng = rsa::rand_core::OsRng;
-        let private = rsa::RsaPrivateKey::new(&mut rng, 2048).expect("generate RSA key");
+        let private = rsa::PrivateKey::generate();
         let der = private.to_pkcs1_der().expect("encode RSA key");
         Keys {
             encoding: EncodingKey::from_rsa_der(der.as_bytes()),
-            n: URL_SAFE_NO_PAD.encode(private.n().to_bytes_be()),
-            e: URL_SAFE_NO_PAD.encode(private.e().to_bytes_be()),
+            n: URL_SAFE_NO_PAD.encode(private.n_bytes()),
+            e: URL_SAFE_NO_PAD.encode(private.e_bytes()),
         }
     })
 }
