@@ -436,7 +436,7 @@ async fn hs256_is_rejected_even_keyed_with_the_public_key() {
     let mut header = Header::new(Algorithm::HS256);
     header.kid = Some("k1".into());
     // Classic key-confusion attempt: HMAC keyed with the public modulus.
-    let key = EncodingKey::from_secret(keys().n.as_bytes());
+    let key = EncodingKey::from_secret(keys().n.as_bytes()).expect("hs256 key");
     let token = jsonwebtoken::encode(&header, &claims(json!({})), &key).expect("sign");
     let err = auth.authenticate(&bearer_headers(&token)).await;
     assert!(matches!(err, Err(AuthError::Unauthorized(_))), "{err:?}");
